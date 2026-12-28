@@ -203,8 +203,8 @@ impl PyEpilogSpec {
 /// Parameters for the HPGL plotter/cutter encoder.
 ///
 /// `context_json` is a JSON-serialised HPGL job context: plotter units
-/// per millimetre, origin offsets, head/tool mapping and optional
-/// pen/force/speed profiles.
+/// per millimetre, origin offsets, speed calibration, head/tool mapping
+/// and optional pen/force profiles.
 #[gen_stub_pyclass(module = "raygeo.ops.convert")]
 #[pyclass(
     name = "HpglSpec",

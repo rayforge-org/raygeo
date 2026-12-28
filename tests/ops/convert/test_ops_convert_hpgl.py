@@ -11,14 +11,16 @@ from raygeo.ops.convert import Encoder, HpglSpec
 def _ctx(**overrides) -> dict:
     ctx = {
         "units_per_mm": 40.0,
+        "max_vs": 10,
+        "speed_reference_mm_min": 1000.0,
         "default_head_uid": "h0",
         "heads": [
             {"uid": "h0", "tool_number": 0, "max_power": 100.0},
             {"uid": "h1", "tool_number": 1, "max_power": 100.0},
         ],
         "tool_profiles": [
-            {"tool_number": 0, "pen": 1, "force": 250, "speed": 5},
-            {"tool_number": 1, "pen": 2, "force": 350, "speed": 5},
+            {"tool_number": 0, "pen": 1, "force": 250},
+            {"tool_number": 1, "pen": 2, "force": 350},
         ],
     }
     ctx.update(overrides)
@@ -116,10 +118,35 @@ def test_hpgl_scale_and_origin_are_applied():
 
     assert "SP1;" in text
     assert "FS" not in text
-    assert "VS" not in text
+    assert "VS5;" in text
     assert "PA10,-20;" in text
     assert "PD;" in text
     assert "PA30,10;" in text
+
+
+def test_hpgl_maps_feed_rate_to_vs():
+    ops = Ops()
+    ops.set_feed_rate(500.0)
+    ops.move_to(0.0, 0.0, 0.0)
+    ops.line_to(10.0, 0.0, 0.0)
+    ops.set_feed_rate(1000.0)
+    ops.line_to(20.0, 0.0, 0.0)
+
+    text = _text(_encode(ops))
+
+    assert "VS5;" in text
+    assert "VS10;" in text
+    assert text.index("VS5;") < text.index("PA400,0;")
+    assert text.index("PA400,0;") < text.index("VS10;")
+    assert text.index("VS10;") < text.index("PA800,0;")
+
+
+def test_hpgl_rejects_invalid_speed_calibration():
+    ops = Ops()
+    ops.move_to(0.0, 0.0, 0.0)
+
+    with pytest.raises(Exception):
+        _encode(ops, _ctx(max_vs=0))
 
 
 def test_hpgl_rejects_non_positive_scale():

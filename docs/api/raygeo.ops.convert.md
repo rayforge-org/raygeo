@@ -571,7 +571,7 @@ Compile the job, or replay a transcript and compile it.
 Parameters for the HPGL plotter/cutter encoder.
 
 `context_json` is a JSON-serialised HPGL job context: plotter units per millimetre, origin offsets,
-head/tool mapping and optional pen/force/speed profiles.
+speed calibration, head/tool mapping and optional pen/force profiles.
 
 ### `context_json`
 

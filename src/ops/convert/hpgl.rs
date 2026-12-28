@@ -19,6 +19,8 @@ use crate::ops::types::OpCategory;
 
 const DEFAULT_UNITS_PER_MM: f64 = 40.0;
 const DEFAULT_PEN_NUMBER: u32 = 1;
+const DEFAULT_MAX_VS: u32 = 10;
+const DEFAULT_SPEED_REFERENCE_MM_MIN: f64 = 1000.0;
 
 /// Parameters for the HPGL plotter/cutter encoder.
 #[derive(Clone, Debug, Deserialize)]
@@ -35,6 +37,10 @@ struct HpglContext {
     origin_x_mm: f64,
     #[serde(default)]
     origin_y_mm: f64,
+    #[serde(default = "default_max_vs")]
+    max_vs: u32,
+    #[serde(default = "default_speed_reference_mm_min")]
+    speed_reference_mm_min: f64,
     #[serde(default)]
     default_head_uid: Option<String>,
     #[serde(default)]
@@ -56,12 +62,18 @@ struct HpglToolProfile {
     pen: Option<u32>,
     #[serde(default)]
     force: Option<u32>,
-    #[serde(default)]
-    speed: Option<u32>,
 }
 
 fn default_units_per_mm() -> f64 {
     DEFAULT_UNITS_PER_MM
+}
+
+fn default_max_vs() -> u32 {
+    DEFAULT_MAX_VS
+}
+
+fn default_speed_reference_mm_min() -> f64 {
+    DEFAULT_SPEED_REFERENCE_MM_MIN
 }
 
 impl Encoder for HpglSpec {
@@ -77,6 +89,17 @@ impl Encoder for HpglSpec {
         if !context.origin_x_mm.is_finite() || !context.origin_y_mm.is_finite()
         {
             return Err("HPGL origin offsets must be finite".to_string());
+        }
+        if context.max_vs == 0 {
+            return Err("HPGL max_vs must be at least 1".to_string());
+        }
+        if !context.speed_reference_mm_min.is_finite()
+            || context.speed_reference_mm_min <= 0.0
+        {
+            return Err(
+                "HPGL speed reference must be a positive finite number"
+                    .to_string(),
+            );
         }
 
         ctx.callbacks.report_progress(0.25, "hpgl: encode");
@@ -107,8 +130,10 @@ struct HpglEncoder {
     current_op: Option<usize>,
     op_line_start: u32,
     last_end: Point3D,
+    feed_rate: Option<f64>,
     active_tool: Option<u32>,
     selected_pen: Option<u32>,
+    current_vs: Option<u32>,
     pen_down: Option<bool>,
 }
 
@@ -123,8 +148,10 @@ impl HpglEncoder {
             current_op: None,
             op_line_start: 0,
             last_end: Point3D::ZERO,
+            feed_rate: None,
             active_tool: None,
             selected_pen: None,
+            current_vs: None,
             pen_down: None,
         };
         encoder.push_line("IN;");
@@ -190,14 +217,18 @@ impl HpglEncoder {
         idx: usize,
         kind: CommandType,
     ) -> Result<(), String> {
+        self.feed_rate = ops.state_at(idx).feed_rate.map(f64::from);
+
         match kind {
             CommandType::MoveTo => {
                 self.ensure_tool(ops, idx)?;
+                self.ensure_speed();
                 let end = ops.endpoint(idx);
                 self.move_to(end, false)
             }
             CommandType::LineTo => {
                 self.ensure_tool(ops, idx)?;
+                self.ensure_speed();
                 let end = ops.endpoint(idx);
                 self.move_to(end, true)
             }
@@ -205,6 +236,7 @@ impl HpglEncoder {
             | CommandType::BezierTo
             | CommandType::QuadraticBezierTo => {
                 self.ensure_tool(ops, idx)?;
+                self.ensure_speed();
                 let start = self.last_end;
                 let linear = ops.linearize(idx, start);
                 for sub in 0..linear.len() {
@@ -262,20 +294,37 @@ impl HpglEncoder {
             .and_then(|p| p.pen)
             .unwrap_or(tool_number + DEFAULT_PEN_NUMBER);
         let force = profile.and_then(|p| p.force);
-        let speed = profile.and_then(|p| p.speed);
 
         self.set_pen(false);
         self.push_line(&format!("SP{pen};"));
         if let Some(force) = force {
             self.push_line(&format!("FS{force};"));
         }
-        if let Some(speed) = speed {
-            self.push_line(&format!("VS{speed};"));
-        }
 
         self.active_tool = Some(tool_number);
         self.selected_pen = Some(pen);
         Ok(())
+    }
+
+    fn ensure_speed(&mut self) {
+        let vs = self.target_vs();
+        if self.current_vs != Some(vs) {
+            self.push_line(&format!("VS{vs};"));
+            self.current_vs = Some(vs);
+        }
+    }
+
+    fn target_vs(&self) -> u32 {
+        let max_vs = self.ctx.max_vs;
+        match self.feed_rate {
+            Some(rate) if rate > 0.0 => {
+                let scaled = (rate / self.ctx.speed_reference_mm_min
+                    * f64::from(max_vs))
+                .round();
+                scaled.clamp(1.0, f64::from(max_vs)) as u32
+            }
+            _ => max_vs.div_ceil(2).max(1),
+        }
     }
 
     fn move_to(&mut self, end: Point3D, cut: bool) -> Result<(), String> {
