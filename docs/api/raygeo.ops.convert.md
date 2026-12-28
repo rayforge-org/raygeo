@@ -116,7 +116,8 @@ Python-visible wrapper around an encoder spec.
 
 Construct as `Encoder(spec)` where `spec` is an encoder spec: one of the classes under
 `raygeo.ops.convert` (e.g. **~raygeo.ops.convert.VertexSpec**), a machine-code spec (`GcodeSpec`,
-`EpilogSpec`, `RuidaSpec`). Callers that drive the `Encoder` trait hold an `Encoder` instance.
+`EpilogSpec`, `HpglSpec`, `RuidaSpec`). Callers that drive the `Encoder` trait hold an `Encoder`
+instance.
 
 ### `spec`
 
@@ -564,6 +565,19 @@ Compile the job, or replay a transcript and compile it.
 | `gluescript`       | `Optional[Sequence[str]] = None` |             |
 | `require_complete` | `bool = True`                    |             |
 | _Returns_          | `str`                            |             |
+
+## HpglSpec
+
+Parameters for the HPGL plotter/cutter encoder.
+
+`context_json` is a JSON-serialised HPGL job context: plotter units per millimetre, origin offsets,
+speed calibration, head/tool mapping and optional pen/force profiles.
+
+### `context_json`
+
+```python
+context_json: str
+```
 
 ## LayerConfig
 
