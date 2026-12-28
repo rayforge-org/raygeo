@@ -171,8 +171,9 @@ Build a Part from geometry, auto-detecting separate pockets.
 
 Each disconnected outer contour becomes its own face: the largest pocket is the default face `""`,
 the others get ids `"1"`, `"2"`, ... (sorted by area descending). Island (inner) contours are
-assigned to the outer that contains their centroid. Single-pocket geometry produces a single face
-`""` (backward compatible with the `Part(...)` constructor).
+assigned to the outer contour they are directly nested in, as decided by area coverage, so a concave
+island whose centroid lies outside its outer is still assigned correctly. Single-pocket geometry
+produces a single face `""` (backward compatible with the `Part(...)` constructor).
 
 | Parameter  | Type                               | Description                                               |
 | ---------- | ---------------------------------- | --------------------------------------------------------- |
