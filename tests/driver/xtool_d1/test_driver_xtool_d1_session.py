@@ -120,6 +120,30 @@ class TestConnection:
         )
         assert event.message is not None
 
+    async def test_disconnect_releases_the_resource(self, emulator, events):
+        config = {
+            "http_port": emulator.http_port,
+            "ws_port": emulator.ws_port,
+        }
+        first = make_session(events, config=config)
+        await first.connect()
+        await events.wait_for(
+            DriverEvent.ConnectionStatusChanged,
+            lambda e: e.status == "CONNECTED",
+        )
+        await first.disconnect()
+        events.events.clear()
+
+        second = make_session(events, config=config)
+        try:
+            await second.connect()
+            await events.wait_for(
+                DriverEvent.ConnectionStatusChanged,
+                lambda e: e.status == "CONNECTED",
+            )
+        finally:
+            await second.disconnect()
+
 
 class TestCommands:
     async def test_execute_interactive_command(self, rig):
