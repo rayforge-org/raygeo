@@ -98,9 +98,11 @@ impl PyDriver {
     fn disconnect<'py>(&self, py: Python<'py>) -> PyResult<PyAwait<'py, ()>> {
         let core = self.core.clone();
         let events = self.events.clone();
+        let resource = self.resource.clone();
         spawn_future(py, async move {
             Driver::cleanup(&*core).await;
             events.quiesce();
+            resource.lock().unwrap().take();
             Ok(())
         })
     }
