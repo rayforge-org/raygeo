@@ -6,7 +6,8 @@ SVG parsing and geometry extraction.
 Extracts Geometry objects from SVG documents — as a flat list, grouped
 by layer or by color, or as a tree of the document's groups — and
 provides parsers for path data and transforms, length handling, metadata
-extraction and path export.
+extraction, path export, and filters that keep one shape or one layer of
+a document.
 """
 
 import builtins
@@ -26,6 +27,8 @@ __all__ = [
     "SvgShape",
     "color",
     "filter_svg_by_color",
+    "filter_svg_by_layer",
+    "filter_svg_by_shape",
     "geometry_to_svg_path",
     "length",
     "metadata",
@@ -74,6 +77,17 @@ class SvgShape:
     r"""
     One shape of an SVG document: the leaf of the group tree.
     """
+    @property
+    def key(self) -> builtins.str:
+        r"""
+        A key that names this drawing of the shape and no other.
+        
+        The first drawing of an element carries its id
+        (``svg-shape-<id>``); a later drawing of the same element, which
+        is a ``<use>`` clone, adds ``#<n>``; a shape without an id is
+        named by the order it is drawn in (``svg-shape-#<n>``). This is
+        the key :func:`filter_svg_by_shape` keeps.
+        """
     @property
     def id(self) -> builtins.str:
         r"""
@@ -136,6 +150,48 @@ def filter_svg_by_color(svg_str: str, color_key: str, color_attr: raygeo.formats
     :param color_key: Color bucket key to keep (e.g. '#ff0000' or
                       '_no_color').
     :param color_attr: Color attribute to bucket by.
+    :returns: The filtered SVG document as a string.
+    :complexity: O(n) where n = size of SVG document
+    """
+
+def filter_svg_by_layer(svg_str: str, layer_ids: list[str]) -> str:
+    r"""
+    Return a copy of the SVG containing only the given layers.
+    
+    A top-level ``<g>`` with an ``id`` is a layer. A layer that is
+    not in ``layer_ids`` moves into a ``<defs>`` element at the end
+    of the root, so a clip path or text path that references its
+    content still finds it. Root-level content outside every named
+    group belongs to the ungrouped content, which the empty string
+    in ``layer_ids`` selects. Every other root-level element, such
+    as ``<defs>``, ``<style>`` or ``<clipPath>``, is kept.
+    
+    :param svg_str: SVG document as a string.
+    :param layer_ids: Ids of the layers to keep, and ``""`` for the
+        content outside every named group.
+    :returns: The filtered SVG document as a string.
+    :complexity: O(n) where n = size of SVG document
+    """
+
+def filter_svg_by_shape(svg_str: str, key: str) -> str:
+    r"""
+    Return a copy of the SVG containing only one drawn shape.
+    
+    Every other vector shape moves into a ``<defs>`` element at the
+    end of the root, so a clip path or text path that references one
+    still finds it. ``<use>`` elements are resolved, including
+    targets inside ``<defs>`` and groups. Text and images stay,
+    because they never become shapes of their own.
+    
+    The key is a ``SvgShape.key`` from
+    :func:`svg_string_to_group_tree`: the first drawing of an
+    element keeps its id (``svg-shape-<id>``), a ``<use>`` clone
+    adds ``#<n>``, and a shape without an id is named by the order
+    it is drawn in. A key that no drawn shape has leaves the
+    document unchanged.
+    
+    :param svg_str: SVG document as a string.
+    :param key: Key of the shape to keep.
     :returns: The filtered SVG document as a string.
     :complexity: O(n) where n = size of SVG document
     """
@@ -259,7 +315,7 @@ def svg_string_to_geometry_by_layer(svg_str: str, scale_x: float = 1, scale_y: f
     :complexity: O(n) where n = size of SVG document
     """
 
-def svg_string_to_group_tree(svg_str: str, scale_x: float = 1, scale_y: float = 1, key: raygeo.formats.svg.GroupKey = raygeo.formats.svg.GroupKey.TOP_LEVEL_GROUP, color_attr: raygeo.formats.svg.color.ColorAttr = raygeo.formats.svg.color.ColorAttr.FILL) -> tuple[list[tuple[str, raygeo.geo.Geometry]], list[raygeo.formats.svg.SvgGroup]]:
+def svg_string_to_group_tree(svg_str: str, scale_x: float = 1, scale_y: float = 1, key: raygeo.formats.svg.GroupKey = raygeo.formats.svg.GroupKey.TOP_LEVEL_GROUP, color_attr: raygeo.formats.svg.color.ColorAttr = raygeo.formats.svg.color.ColorAttr.FILL) -> tuple[list[tuple[str, list[raygeo.formats.svg.SvgShape]]], list[raygeo.formats.svg.SvgGroup]]:
     r"""
     Parse an SVG string, keeping the group structure of the document.
     

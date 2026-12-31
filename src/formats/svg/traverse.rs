@@ -10,7 +10,7 @@ use crate::formats::svg::{GroupKey, SvgGroup, SvgShape};
 use crate::geo::geometry::Geometry;
 use crate::geo::matrix::Matrix;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 
 const INKSCAPE_NS: &str = "http://www.inkscape.org/namespaces/inkscape";
@@ -20,7 +20,8 @@ pub(crate) const NO_COLOR_BUCKET: &str = "_no_color";
 
 /// Tags whose children are not rendered directly. They are only
 /// rendered when referenced by a `<use>` element.
-const NON_RENDERING_CONTAINERS: &[&str] = &["defs", "symbol"];
+const NON_RENDERING_CONTAINERS: &[&str] =
+    &["defs", "symbol", "clipPath", "mask", "marker", "pattern"];
 
 /// Resolve the target element ID from a `<use>` element's `href` or
 /// `xlink:href` attribute, stripping the leading `#`.
@@ -37,7 +38,7 @@ fn resolve_use_href(node: roxmltree::Node) -> Option<String> {
 /// Find the first element with the given `id` attribute in the document.
 fn find_element_by_id<'a, 'input>(
     doc: &'a roxmltree::Document<'input>,
-    id: &'a str,
+    id: &str,
 ) -> Option<roxmltree::Node<'a, 'input>> {
     doc.descendants()
         .find(|n| n.is_element() && n.attribute("id") == Some(id))
@@ -303,6 +304,46 @@ fn add_to_bucket(
     }
 }
 
+// ── Shape keys ────────────────────────────────────────────────────
+
+/// Assigns the key of every drawn shape of a document.
+///
+/// The key names one drawing of a shape, not the element alone: a
+/// `<use>` clone draws the same element again and is a shape of its
+/// own. The first drawing of an element keeps the element's id
+/// (`svg-shape-<id>`), so keys stored by an earlier import keep
+/// addressing the shape they named. A later drawing of the same element
+/// adds `#<n>`, and a shape without an id is named by the order it is
+/// drawn in (`svg-shape-#<n>`). `#` cannot occur in an XML id, so the
+/// three forms never collide.
+#[derive(Default)]
+struct ShapeKeyAssigner {
+    drawn: HashMap<String, usize>,
+    anonymous: usize,
+}
+
+impl ShapeKeyAssigner {
+    fn assign(&mut self, node: roxmltree::Node) -> String {
+        match node.attribute("id").filter(|id| !id.is_empty()) {
+            Some(id) => {
+                let count = self.drawn.entry(id.to_string()).or_insert(0);
+                let key = if *count == 0 {
+                    format!("svg-shape-{id}")
+                } else {
+                    format!("svg-shape-{id}#{count}")
+                };
+                *count += 1;
+                key
+            }
+            None => {
+                let key = format!("svg-shape-#{}", self.anonymous);
+                self.anonymous += 1;
+                key
+            }
+        }
+    }
+}
+
 // ── Group tree extraction ─────────────────────────────────────────
 
 /// The shapes collected per layer key, each one kept separate.
@@ -325,6 +366,7 @@ struct GroupWalk {
     scale_x: f64,
     scale_y: f64,
     visited: HashSet<String>,
+    shape_keys: ShapeKeyAssigner,
 }
 
 /// Walks the SVG tree keeping its group structure. Returns the shapes
@@ -343,6 +385,7 @@ pub(crate) fn traverse_group_tree(
         scale_x,
         scale_y,
         visited: HashSet::new(),
+        shape_keys: ShapeKeyAssigner::default(),
     };
     let mut buckets = ShapeBuckets::new();
     let mut children = Vec::new();
@@ -542,13 +585,17 @@ impl GroupWalk {
         layer_key: &str,
         buckets: &mut ShapeBuckets,
     ) {
+        // The key is assigned before the shape is read, so that a shape
+        // whose geometry cannot be read still counts as drawn: the shape
+        // filter numbers the drawings of the same document.
+        let shape_key = self.shape_keys.assign(node);
         // Fill and stroke travel on the shape itself, so a caller can
         // group by color without reading the document a second time:
         // reading it again would give the shapes in bucket order, and
         // the order a document draws in is its content.
         let fill_color = paint_color_key(resolve_paint(node, "fill"));
         let stroke_color = paint_color_key(resolve_paint(node, "stroke"));
-        let keys: Vec<String> = match self.key {
+        let bucket_keys: Vec<String> = match self.key {
             GroupKey::TopLevelGroup => vec![layer_key.to_string()],
             GroupKey::Color => bucket_keys_for(node, self.color_attr),
         };
@@ -566,13 +613,14 @@ impl GroupWalk {
         }
         let id = node.attribute("id").unwrap_or("").to_string();
         let shape = SvgShape {
+            key: shape_key,
             id: id.clone(),
             label: shape_label(node, &id),
             geometry: merged,
             fill_color,
             stroke_color,
         };
-        for key in keys {
+        for key in bucket_keys {
             buckets.entry(key).or_default().push(shape.clone());
         }
     }
@@ -703,4 +751,417 @@ fn subtree_matches_color(
     }
 
     false
+}
+
+// ── Shape filtering ───────────────────────────────────────────────
+
+/// One drawing of a shape in a document.
+struct DrawnShape<'a, 'input> {
+    /// The key that names this drawing.
+    key: String,
+    /// The element whose drawing produces the shape: the shape itself,
+    /// or the outermost `<use>` that resolves to it.
+    draw: roxmltree::Node<'a, 'input>,
+    /// The elements the drawing passes through, from the element `draw`
+    /// resolves to down to the shape itself, the shape last. A shape
+    /// drawn where it stands is its own route.
+    route: Vec<roxmltree::Node<'a, 'input>>,
+}
+
+/// Walks a document in drawing order, naming every shape it draws.
+///
+/// The walk follows the same order as [`traverse_group_tree`], so a
+/// shape is named the same way in both.
+struct ShapeWalk<'a, 'input> {
+    keys: ShapeKeyAssigner,
+    visited: HashSet<String>,
+    drawn: Vec<DrawnShape<'a, 'input>>,
+}
+
+impl<'a, 'input> ShapeWalk<'a, 'input> {
+    fn collect(
+        root: roxmltree::Node<'a, 'input>,
+    ) -> Vec<DrawnShape<'a, 'input>> {
+        let mut walk = ShapeWalk {
+            keys: ShapeKeyAssigner::default(),
+            visited: HashSet::new(),
+            drawn: Vec::new(),
+        };
+        if !is_hidden(&root) {
+            walk.children(root);
+        }
+        walk.drawn
+    }
+
+    /// Places each element child of `node` as the document draws it.
+    fn children(&mut self, node: roxmltree::Node<'a, 'input>) {
+        for child in node.children() {
+            if !child.is_element() || is_hidden(&child) {
+                continue;
+            }
+            let tag = child.tag_name().name();
+            if is_non_rendering_container(tag) {
+                continue;
+            }
+            if tag == "use" {
+                self.use_target(child, &mut Vec::new(), child);
+            } else if is_shape(tag) {
+                let key = self.keys.assign(child);
+                self.drawn.push(DrawnShape {
+                    key,
+                    draw: child,
+                    route: vec![child],
+                });
+            } else {
+                self.children(child);
+            }
+        }
+    }
+
+    /// Draws whatever `use_node` resolves to.
+    fn use_target(
+        &mut self,
+        use_node: roxmltree::Node<'a, 'input>,
+        route: &mut Vec<roxmltree::Node<'a, 'input>>,
+        draw: roxmltree::Node<'a, 'input>,
+    ) {
+        let Some(href) = resolve_use_href(use_node) else {
+            return;
+        };
+        if self.visited.contains(&href) {
+            return;
+        }
+        let Some(target) = find_element_by_id(use_node.document(), &href)
+        else {
+            return;
+        };
+        if is_hidden(&target) {
+            return;
+        }
+        self.visited.insert(href.clone());
+        self.target(target, route, draw);
+        self.visited.remove(&href);
+    }
+
+    /// Walks a `<use>` target, naming every shape it draws.
+    fn target(
+        &mut self,
+        node: roxmltree::Node<'a, 'input>,
+        route: &mut Vec<roxmltree::Node<'a, 'input>>,
+        draw: roxmltree::Node<'a, 'input>,
+    ) {
+        if is_hidden(&node) {
+            return;
+        }
+        let tag = node.tag_name().name();
+        if tag == "use" {
+            route.push(node);
+            self.use_target(node, route, draw);
+            route.pop();
+            return;
+        }
+        if is_shape(tag) {
+            let key = self.keys.assign(node);
+            let mut path = route.clone();
+            path.push(node);
+            self.drawn.push(DrawnShape {
+                key,
+                draw,
+                route: path,
+            });
+            return;
+        }
+        route.push(node);
+        for child in node.children() {
+            if child.is_element()
+                && !is_non_rendering_container(child.tag_name().name())
+            {
+                self.target(child, route, draw);
+            }
+        }
+        route.pop();
+    }
+}
+
+/// Whether `node` is `ancestor` or lies inside it.
+fn is_within(node: roxmltree::Node, ancestor: roxmltree::Node) -> bool {
+    node.ancestors().any(|above| above == ancestor)
+}
+
+/// Whether the document draws `node` where its element stands:
+/// nothing above it hides it, and no container above it is drawn only
+/// when something references it.
+fn is_drawn_in_place(node: roxmltree::Node) -> bool {
+    node.ancestors().all(|above| {
+        !is_hidden(&above)
+            && !is_non_rendering_container(above.tag_name().name())
+    })
+}
+
+/// Plans what to hide so that only the shape at `kept` is drawn.
+///
+/// Returns the elements to move into `<defs>` and, when the kept
+/// drawing is a clone whose target also stands in the drawn tree, the
+/// element to wrap in a hidden group: hiding a target element would
+/// hide the clone that resolves through it as well.
+fn plan_shape_hides<'a, 'input>(
+    drawn: &[DrawnShape<'a, 'input>],
+    kept_index: usize,
+) -> (
+    Vec<roxmltree::Node<'a, 'input>>,
+    Option<roxmltree::Node<'a, 'input>>,
+) {
+    let kept = &drawn[kept_index];
+    let wrapped = if kept.draw.tag_name().name() == "use" {
+        kept.route
+            .first()
+            .copied()
+            // The root element has no parent to hold the group.
+            .filter(|target| target.parent().is_some_and(|p| p.is_element()))
+            .filter(|target| is_drawn_in_place(*target))
+    } else {
+        None
+    };
+
+    let mut hidden = Vec::new();
+    for (index, shape) in drawn.iter().enumerate() {
+        if index == kept_index {
+            continue;
+        }
+        if shape.draw == kept.draw {
+            // Two drawings through one element: hide the branch that
+            // draws this one, below the element both pass through.
+            let common = shape
+                .route
+                .iter()
+                .zip(&kept.route)
+                .take_while(|(left, right)| left == right)
+                .count();
+            if let Some(branch) = shape.route.get(common) {
+                hide_drawn(*branch, &mut hidden);
+            }
+            continue;
+        }
+        if wrapped.is_some_and(|root| is_within(shape.draw, root)) {
+            // The group around the target hides this drawing already.
+            continue;
+        }
+        hidden.push(shape.draw);
+    }
+    (hidden, wrapped)
+}
+
+/// Adds every element below `node` that draws to `hidden`.
+///
+/// A container is left where it is, so the text and images inside it
+/// still render; only the shapes and `<use>` elements that draw are
+/// hidden.
+fn hide_drawn<'a, 'input>(
+    node: roxmltree::Node<'a, 'input>,
+    hidden: &mut Vec<roxmltree::Node<'a, 'input>>,
+) {
+    if is_hidden(&node) {
+        return;
+    }
+    let tag = node.tag_name().name();
+    if tag == "use" || is_shape(tag) {
+        hidden.push(node);
+        return;
+    }
+    for child in node.children() {
+        if child.is_element()
+            && !is_non_rendering_container(child.tag_name().name())
+        {
+            hide_drawn(child, hidden);
+        }
+    }
+}
+
+/// Drops hidden elements that would take the kept drawing with them,
+/// duplicates, and elements another hidden element already contains.
+fn prune_hidden<'a, 'input>(
+    mut hidden: Vec<roxmltree::Node<'a, 'input>>,
+    kept: &DrawnShape<'a, 'input>,
+) -> Vec<roxmltree::Node<'a, 'input>> {
+    hidden.retain(|node| {
+        !is_within(kept.draw, *node)
+            && !kept.route.iter().any(|part| is_within(*part, *node))
+    });
+    hidden.sort_by_key(|node| node.range().start);
+    hidden.dedup_by_key(|node| node.id());
+    let mut kept_hidden: Vec<roxmltree::Node<'a, 'input>> = Vec::new();
+    for node in hidden {
+        if kept_hidden.iter().any(|outer| is_within(node, *outer)) {
+            continue;
+        }
+        kept_hidden.push(node);
+    }
+    kept_hidden
+}
+
+/// The qualified name of an element of the root's document, in the
+/// namespace the root is in.
+fn svg_tag(root: roxmltree::Node, local: &str) -> String {
+    match root.lookup_prefix(root.tag_name().namespace().unwrap_or("")) {
+        Some(prefix) if !prefix.is_empty() => format!("{prefix}:{local}"),
+        _ => local.to_string(),
+    }
+}
+
+/// Removes `hidden` from their places and appends them to a new
+/// `<defs>` at the end of the root, so references to them still
+/// resolve. When `wrapped` is given, a group that hides it is put
+/// around it instead of moving it.
+fn hide_and_keep(
+    svg_str: &str,
+    root: roxmltree::Node,
+    hidden: &[roxmltree::Node],
+    wrapped: Option<roxmltree::Node>,
+) -> String {
+    if hidden.is_empty() && wrapped.is_none() {
+        return svg_str.to_string();
+    }
+
+    let snippets: Vec<&str> =
+        hidden.iter().map(|node| &svg_str[node.range()]).collect();
+    let mut removals: Vec<Range<usize>> =
+        hidden.iter().map(|node| node.range()).collect();
+    removals.sort_by_key(|range| range.start);
+
+    let mut inserts: Vec<(usize, String)> = Vec::new();
+    if let Some(node) = wrapped {
+        let group = svg_tag(root, "g");
+        inserts
+            .push((node.range().start, format!("<{group} display=\"none\">")));
+        inserts.push((node.range().end, format!("</{group}>")));
+    }
+    if !snippets.is_empty() {
+        if let Some(last) = root.last_child() {
+            inserts.push((last.range().end, defs_element(root, &snippets)));
+        }
+    }
+    splice(svg_str, &removals, inserts)
+}
+
+/// A new `<defs>` element holding `snippets`.
+fn defs_element(root: roxmltree::Node, snippets: &[&str]) -> String {
+    let defs = svg_tag(root, "defs");
+    let mut element = format!("<{defs}>");
+    for snippet in snippets {
+        element.push_str(snippet);
+    }
+    element.push_str(&format!("</{defs}>"));
+    element
+}
+
+/// Applies byte-range removals and insertions to `svg_str`.
+fn splice(
+    svg_str: &str,
+    removals: &[Range<usize>],
+    mut inserts: Vec<(usize, String)>,
+) -> String {
+    // The sort is stable, so inserts made at one place keep the order
+    // they were added in: a closing wrap tag stays before the
+    // `<defs>` that follows it.
+    inserts.sort_by_key(|(position, _)| *position);
+    let mut out = String::with_capacity(svg_str.len());
+    let mut cursor = 0;
+    let mut removal = 0;
+    let mut insert = 0;
+    loop {
+        let removal_start = removals
+            .get(removal)
+            .map_or(usize::MAX, |range| range.start);
+        let insert_at = inserts
+            .get(insert)
+            .map_or(usize::MAX, |(position, _)| *position);
+        if removal_start == usize::MAX && insert_at == usize::MAX {
+            break;
+        }
+        if insert_at <= removal_start {
+            if insert_at >= cursor {
+                out.push_str(&svg_str[cursor..insert_at]);
+                cursor = insert_at;
+            }
+            out.push_str(&inserts[insert].1);
+            insert += 1;
+        } else {
+            let range = &removals[removal];
+            if range.start >= cursor {
+                out.push_str(&svg_str[cursor..range.start]);
+                cursor = range.end;
+            }
+            removal += 1;
+        }
+    }
+    out.push_str(&svg_str[cursor..]);
+    out
+}
+
+/// Returns the document with every drawn shape hidden except the one
+/// `key` names.
+///
+/// Shapes that are not kept move into a `<defs>` element at the end of
+/// the root, so a clip path or text path that references one still
+/// finds it. Text and images are not shapes here and stay where they
+/// are. A shape key that no drawn shape has leaves the document
+/// unchanged, so a part whose shape is gone renders as before.
+pub(crate) fn filter_shape(
+    svg_str: &str,
+    root: roxmltree::Node,
+    key: &str,
+) -> String {
+    let drawn = ShapeWalk::collect(root);
+    let Some(kept_index) = drawn.iter().position(|shape| shape.key == key)
+    else {
+        return svg_str.to_string();
+    };
+    let kept = &drawn[kept_index];
+    let (hidden, wrapped) = plan_shape_hides(&drawn, kept_index);
+    let hidden = prune_hidden(hidden, kept);
+    hide_and_keep(svg_str, root, &hidden, wrapped)
+}
+
+/// Whether a root-level element without a named layer belongs to the
+/// ungrouped content a layer filter selects with the empty key.
+fn is_ungrouped_content(tag: &str) -> bool {
+    is_shape(tag) || matches!(tag, "use" | "text" | "image")
+}
+
+/// Keeps the top-level groups whose id is in `layer_ids`, and the
+/// content outside every named group when `layer_ids` contains the
+/// empty string.
+///
+/// Everything else that draws moves into a `<defs>` element at the end
+/// of the root, so a clip path or text path that references it still
+/// finds it.
+pub(crate) fn filter_layer(
+    svg_str: &str,
+    root: roxmltree::Node,
+    layer_ids: &[String],
+) -> String {
+    let keep_ungrouped = layer_ids.iter().any(String::is_empty);
+    let mut hidden = Vec::new();
+    for child in root.children() {
+        if !child.is_element() {
+            continue;
+        }
+        let tag = child.tag_name().name();
+        let keep = if tag == "g" {
+            match child.attribute("id") {
+                Some(id) if !id.is_empty() => {
+                    layer_ids.iter().any(|layer| layer == id)
+                }
+                _ => keep_ungrouped,
+            }
+        } else if is_ungrouped_content(tag) {
+            keep_ungrouped
+        } else {
+            true
+        };
+        if !keep {
+            hidden.push(child);
+        }
+    }
+    hide_and_keep(svg_str, root, &hidden, None)
 }

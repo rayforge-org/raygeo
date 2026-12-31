@@ -19,8 +19,8 @@ use crate::error::{RaygeoError, RaygeoResult};
 use crate::formats::svg::color::ColorAttr;
 use crate::formats::svg::path::PathBuildContext;
 use crate::formats::svg::traverse::{
-    collect_color_remove_ranges, traverse, traverse_by_color,
-    traverse_group_tree,
+    collect_color_remove_ranges, filter_layer, filter_shape, traverse,
+    traverse_by_color, traverse_group_tree,
 };
 use crate::geo::geometry::Geometry;
 use crate::geo::matrix::Matrix;
@@ -374,6 +374,14 @@ pub enum GroupKey {
 /// after the group it happens to sit in.
 #[derive(Clone, Debug)]
 pub struct SvgShape {
+    /// A key that names this drawing of the shape and no other.
+    ///
+    /// The first drawing of an element carries its id
+    /// (`svg-shape-<id>`); a later drawing of the same element, which is
+    /// a `<use>` clone, adds `#<n>`; a shape without an id is named by
+    /// the order it is drawn in (`svg-shape-#<n>`). The key is what
+    /// [`filter_svg_by_shape`] keeps.
+    pub key: String,
     /// The `id` attribute, or an empty string when the shape has none.
     pub id: String,
     /// The Inkscape label, else the `id`.
@@ -473,6 +481,53 @@ pub fn filter_svg_by_color(
     }
     out.push_str(&svg_str[pos..]);
     Ok(out)
+}
+
+/// Return a copy of `svg_str` containing only the drawn shape whose
+/// stable key is `key`.
+///
+/// Every other vector shape moves into a `<defs>` element at the end of
+/// the root, so a `<clipPath>` or `textPath` that references one still
+/// finds it. `<use>` elements are resolved, including targets inside
+/// `<defs>` and groups: a kept clone keeps the target it draws. Text
+/// and images stay, because they never become shapes of their own.
+///
+/// A key that no drawn shape has leaves the document unchanged, so a
+/// caller keeping the shape a part came from renders as before when the
+/// shape is gone.
+///
+/// The keys come from [`svg_string_to_group_tree`], which is the only
+/// reader that assigns them.
+///
+/// Returns `Err` when the SVG cannot be parsed.
+pub fn filter_svg_by_shape(svg_str: &str, key: &str) -> RaygeoResult<String> {
+    let doc = parse_xml(svg_str)
+        .map_err(|e| RaygeoError::SvgParseError(format!("{e}")))?;
+    let root = doc.root_element();
+    Ok(filter_shape(svg_str, root, key))
+}
+
+/// Return a copy of `svg_str` containing only the top-level layers in
+/// `layer_ids`.
+///
+/// A top-level `<g>` with an `id` is a layer. A layer whose id is not
+/// in `layer_ids` moves into a `<defs>` element at the end of the root,
+/// so a clip path or text path that references its content still finds
+/// it. Root-level content outside every named group belongs to the
+/// ungrouped content, which `layer_ids` selects with the empty string;
+/// without it, that content moves into the `<defs>` as well. Every
+/// other root-level element, such as `<defs>`, `<style>` or
+/// `<clipPath>`, is kept as it is.
+///
+/// Returns `Err` when the SVG cannot be parsed.
+pub fn filter_svg_by_layer(
+    svg_str: &str,
+    layer_ids: &[String],
+) -> RaygeoResult<String> {
+    let doc = parse_xml(svg_str)
+        .map_err(|e| RaygeoError::SvgParseError(format!("{e}")))?;
+    let root = doc.root_element();
+    Ok(filter_layer(svg_str, root, layer_ids))
 }
 
 /// Convert a normalised Geometry into an SVG path `d` string.
