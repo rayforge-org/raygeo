@@ -5,7 +5,12 @@ import math
 import matplotlib.pyplot as plt
 from matplotlib.colors import to_hex
 
-from raygeo.formats.svg import parse_svg_path_data, svg_string_to_group_tree
+from raygeo.formats.svg import (
+    filter_svg_by_shape,
+    parse_svg_path_data,
+    svg_string_to_geometries,
+    svg_string_to_group_tree,
+)
 from tools.plot import auto_limits, plot_geometry
 
 
@@ -99,6 +104,44 @@ def generate_group_tree():
     return fig
 
 
+FILTER_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" '
+    'xmlns:xlink="http://www.w3.org/1999/xlink">'
+    '<g id="cut">'
+    '<rect id="frame" x="5" y="5" width="90" height="90"/>'
+    '<circle id="hole" cx="50" cy="50" r="14"/>'
+    "</g>"
+    '<use xlink:href="#hole" x="30" y="30"/>'
+    "</svg>"
+)
+
+
+def generate_filter_by_shape():
+    """Keep one shape at a time, a clone included."""
+    standalone, groups = svg_string_to_group_tree(FILTER_SVG)
+    shapes = [shape for _, bucket in standalone for shape in bucket]
+    for _, bucket in groups[0].buckets:
+        shapes.extend(bucket)
+    shapes.sort(key=lambda shape: shape.key)
+
+    fig, axes = plt.subplots(
+        1, len(shapes), figsize=(4 * len(shapes), 4.4), squeeze=False
+    )
+    for ax, shape in zip(axes[0], shapes):
+        filtered = filter_svg_by_shape(FILTER_SVG, shape.key)
+        for geometry in svg_string_to_geometries(filtered):
+            plot_geometry(ax, geometry, color="steelblue", linewidth=2.5)
+        ax.set_xlim(0, 100)
+        ax.set_ylim(0, 100)
+        ax.set_aspect("equal")
+        ax.grid(True, alpha=0.3)
+        ax.set_title(shape.key)
+
+    fig.suptitle("filter_svg_by_shape keeps the shape its key names")
+    fig.tight_layout()
+    return fig
+
+
 __docs_target__ = ["raygeo.formats.svg.md"]
 __images__ = [
     {
@@ -110,5 +153,10 @@ __images__ = [
         "heading": "svg_string_to_group_tree",
         "caption": "Layers that hold groups: each keeps the shapes inside it",
         "function": generate_group_tree,
+    },
+    {
+        "heading": "filter_svg_by_shape",
+        "caption": "One shape at a time, including the shape a clone draws",
+        "function": generate_filter_by_shape,
     },
 ]

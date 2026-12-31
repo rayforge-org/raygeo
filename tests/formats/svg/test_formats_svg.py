@@ -4,6 +4,8 @@ import pytest
 from raygeo.formats.svg import (
     GroupKey,
     filter_svg_by_color,
+    filter_svg_by_layer,
+    filter_svg_by_shape,
     geometry_to_svg_path,
     parse_svg_path_data,
     svg_string_to_geometries,
@@ -1860,3 +1862,368 @@ class TestSvgShapeIdentity:
         (shape,) = groups[0].buckets[0][1]
         assert shape.id == ""
         assert shape.label == ""
+
+
+# ---------------------------------------------------------------------------
+# Stable shape keys
+# ---------------------------------------------------------------------------
+
+SVG_HEADER = (
+    '<svg xmlns="http://www.w3.org/2000/svg" '
+    'xmlns:xlink="http://www.w3.org/1999/xlink">'
+)
+
+
+def _svg(body):
+    return SVG_HEADER + body + "</svg>"
+
+
+def _shape_keys(svg):
+    """Every shape key of a group tree."""
+    standalone, groups = svg_string_to_group_tree(svg)
+
+    def walk(group):
+        for _, shapes in group.buckets:
+            yield from shapes
+        for child in group.children:
+            yield from walk(child)
+
+    shapes = [shape for _, bucket in standalone for shape in bucket]
+    for group in groups:
+        shapes.extend(walk(group))
+    return [shape.key for shape in shapes]
+
+
+def _rects(svg):
+    """The rectangles of the shapes a document draws where they stand."""
+    return [geometry.rect() for geometry in svg_string_to_geometries(svg)]
+
+
+class TestSvgShapeKeys:
+    """A key names one drawing of a shape, not the element alone."""
+
+    def test_a_shape_keeps_its_id_in_its_key(self):
+        assert _shape_keys(_svg('<path id="a" d="M 0 0 L 1 1"/>')) == [
+            "svg-shape-a"
+        ]
+
+    def test_shapes_without_an_id_get_keys_of_their_own(self):
+        keys = _shape_keys(
+            _svg('<path d="M 0 0 L 1 1"/><path d="M 2 2 L 3 3"/>')
+        )
+        assert keys == ["svg-shape-#0", "svg-shape-#1"]
+
+    def test_a_clone_is_named_apart_from_its_original(self):
+        keys = _shape_keys(
+            _svg('<path id="p" d="M 0 0 L 1 1"/><use xlink:href="#p" x="10"/>')
+        )
+        assert keys == ["svg-shape-p", "svg-shape-p#1"]
+
+    def test_clones_of_a_definition_are_named_apart(self):
+        keys = _shape_keys(
+            _svg(
+                "<defs>"
+                '<path id="p" d="M 0 0 L 1 1"/>'
+                "</defs>"
+                '<use xlink:href="#p"/>'
+                '<use xlink:href="#p" x="10"/>'
+            )
+        )
+        assert keys == ["svg-shape-p", "svg-shape-p#1"]
+
+    def test_reading_a_document_twice_names_its_shapes_alike(self):
+        svg = _svg(
+            '<g id="layer">'
+            '<path d="M 0 0 L 1 1"/>'
+            '<use xlink:href="#p"/>'
+            "</g>"
+            '<path id="p" d="M 2 2 L 3 3"/>'
+        )
+        assert _shape_keys(svg) == _shape_keys(svg)
+
+    def test_keys_of_a_document_are_unique(self):
+        keys = _shape_keys(
+            _svg(
+                '<path id="a" d="M 0 0 L 1 1"/>'
+                '<path d="M 2 2 L 3 3"/>'
+                '<use xlink:href="#a" x="10"/>'
+            )
+        )
+        assert len(keys) == 3
+        assert len(set(keys)) == 3
+
+
+class TestFilterSvgByShape:
+    """Keeping one shape leaves the rest referenceable but undrawn."""
+
+    def test_keeps_only_the_named_shape(self):
+        svg = _svg(
+            '<path id="a" d="M 0 0 L 5 0 L 5 5 Z"/>'
+            '<path id="b" d="M 10 0 L 15 0 L 15 5 Z"/>'
+        )
+
+        out = filter_svg_by_shape(svg, "svg-shape-a")
+
+        assert _rects(out) == [(0.0, 0.0, 5.0, 5.0)]
+        assert out.index('id="a"') < out.index("<defs>")
+        assert out.index('id="b"') > out.index("<defs>")
+
+    def test_unknown_key_leaves_the_document_alone(self):
+        svg = _svg('<path id="a" d="M 0 0 L 5 0 L 5 5 Z"/>')
+        assert filter_svg_by_shape(svg, "svg-shape-gone") == svg
+
+    def test_a_document_without_shapes_is_left_alone(self):
+        svg = _svg("<text>Hi</text>")
+        assert filter_svg_by_shape(svg, "svg-shape-a") == svg
+
+    def test_keeps_the_shape_a_key_names_when_it_is_a_clone(self):
+        svg = _svg(
+            '<path id="p" d="M 0 0 L 5 0 L 5 5 Z"/>'
+            '<use xlink:href="#p" x="20"/>'
+        )
+
+        out = filter_svg_by_shape(svg, "svg-shape-p#1")
+
+        assert _rects(out) == [(20.0, 0.0, 25.0, 5.0)]
+
+    def test_keeps_the_original_and_hides_its_clone(self):
+        svg = _svg(
+            '<path id="p" d="M 0 0 L 5 0 L 5 5 Z"/>'
+            '<use xlink:href="#p" x="20"/>'
+        )
+
+        out = filter_svg_by_shape(svg, "svg-shape-p")
+
+        assert _rects(out) == [(0.0, 0.0, 5.0, 5.0)]
+
+    def test_keeps_one_shape_of_a_cloned_group(self):
+        svg = _svg(
+            "<defs>"
+            '<g id="both">'
+            '<path id="a" d="M 0 0 L 5 0 L 5 5 Z"/>'
+            '<path id="b" d="M 10 10 L 15 10 L 15 15 Z"/>'
+            "</g>"
+            "</defs>"
+            '<use xlink:href="#both"/>'
+        )
+
+        assert _rects(filter_svg_by_shape(svg, "svg-shape-a")) == [
+            (0.0, 0.0, 5.0, 5.0)
+        ]
+        assert _rects(filter_svg_by_shape(svg, "svg-shape-b")) == [
+            (10.0, 10.0, 15.0, 15.0)
+        ]
+
+    def test_text_in_a_cloned_group_stays_with_the_shape_it_belongs_to(
+        self,
+    ):
+        svg = _svg(
+            "<defs>"
+            '<g id="both">'
+            '<path id="a" d="M 0 0 L 5 0 L 5 5 Z"/>'
+            '<g id="sub">'
+            '<text x="0" y="0">Hi</text>'
+            '<path id="b" d="M 10 10 L 15 10 L 15 15 Z"/>'
+            "</g>"
+            "</g>"
+            "</defs>"
+            '<use xlink:href="#both"/>'
+        )
+
+        out = filter_svg_by_shape(svg, "svg-shape-a")
+
+        assert _rects(out) == [(0.0, 0.0, 5.0, 5.0)]
+        assert "<text" in out
+        # The text stays in the cloned group, before the appended defs.
+        assert out.rindex("<text") < out.rindex("<defs>")
+
+    def test_a_clone_of_a_visible_group_hides_the_group_where_it_stands(self):
+        svg = _svg(
+            '<g id="g"><path id="p" d="M 0 0 L 5 0 L 5 5 Z"/></g>'
+            '<use xlink:href="#g" x="20"/>'
+        )
+
+        assert _rects(filter_svg_by_shape(svg, "svg-shape-p")) == [
+            (0.0, 0.0, 5.0, 5.0)
+        ]
+        assert _rects(filter_svg_by_shape(svg, "svg-shape-p#1")) == [
+            (20.0, 0.0, 25.0, 5.0)
+        ]
+
+    def test_a_key_from_the_group_tree_keeps_that_shape(self):
+        svg = _svg(
+            '<g id="layer">'
+            '<path id="a" d="M 0 0 L 5 0 L 5 5 Z"/>'
+            '<path id="b" d="M 10 0 L 15 0 L 15 5 Z"/>'
+            "</g>"
+        )
+        standalone, groups = svg_string_to_group_tree(svg)
+        (shape_a, shape_b) = groups[0].buckets[0][1]
+        assert standalone == []
+
+        assert _rects(filter_svg_by_shape(svg, shape_a.key)) == [
+            (0.0, 0.0, 5.0, 5.0)
+        ]
+        assert _rects(filter_svg_by_shape(svg, shape_b.key)) == [
+            (10.0, 0.0, 15.0, 5.0)
+        ]
+
+    def test_a_hidden_shape_stays_where_it_is(self):
+        svg = _svg(
+            '<clipPath id="clip"><use xlink:href="#corner"/></clipPath>'
+            '<rect id="corner" width="15" height="15" display="none"/>'
+            '<path id="a" d="M 0 0 L 5 0 L 5 5 Z"/>'
+            '<path id="b" d="M 10 0 L 15 0 L 15 5 Z"/>'
+        )
+
+        out = filter_svg_by_shape(svg, "svg-shape-a")
+
+        rect = '<rect id="corner" width="15" height="15" display="none"/>'
+        assert rect in out
+        assert out.index(rect) < out.index("<defs>")
+
+    def test_a_clip_path_keeps_the_shape_it_uses(self):
+        svg = _svg(
+            '<clipPath id="clip"><use xlink:href="#corner"/></clipPath>'
+            '<rect id="corner" width="15" height="15"/>'
+            '<path id="a" d="M 0 0 L 5 0 L 5 5 Z" clip-path="url(#clip)"/>'
+        )
+
+        out = filter_svg_by_shape(svg, "svg-shape-a")
+
+        assert 'clip-path="url(#clip)"' in out
+        assert 'id="corner"' in out
+        assert out.index('id="corner"') > out.index("<defs>")
+
+    def test_text_and_images_stay(self):
+        svg = _svg(
+            '<text x="0" y="0">Hi</text>'
+            '<image href="x.png" width="5" height="5"/>'
+            '<path id="a" d="M 0 0 L 5 0 L 5 5 Z"/>'
+            '<path id="b" d="M 10 0 L 15 0 L 15 5 Z"/>'
+        )
+
+        out = filter_svg_by_shape(svg, "svg-shape-a")
+
+        assert "<text" in out
+        assert "<image" in out
+        assert out.index("<text") < out.index("<defs>")
+        assert out.index("<image") < out.index("<defs>")
+
+    def test_invalid_xml_raises(self):
+        with pytest.raises(ValueError, match="failed to parse SVG"):
+            filter_svg_by_shape("not xml", "svg-shape-a")
+
+
+class TestFilterSvgByLayer:
+    """A layer filter keeps the named top-level groups."""
+
+    def test_keeps_only_the_selected_layer(self):
+        svg = _svg(
+            '<g id="l1"><rect x="0" y="0" width="5" height="5"/></g>'
+            '<g id="l2"><rect x="10" y="0" width="5" height="5"/></g>'
+        )
+
+        out = filter_svg_by_layer(svg, ["l1"])
+
+        assert _rects(out) == [(0.0, 0.0, 5.0, 5.0)]
+        assert out.index('id="l1"') < out.index("<defs>")
+        assert out.index('id="l2"') > out.index("<defs>")
+
+    def test_a_layer_keeps_its_child_groups(self):
+        svg = _svg(
+            '<g id="l1">'
+            '<g id="part"><rect x="0" y="0" width="5" height="5"/></g>'
+            "</g>"
+            '<g id="l2"><rect x="10" y="0" width="5" height="5"/></g>'
+        )
+
+        out = filter_svg_by_layer(svg, ["l1"])
+
+        assert _rects(out) == [(0.0, 0.0, 5.0, 5.0)]
+        assert 'id="part"' in out
+
+    def test_ungrouped_content_needs_the_empty_key(self):
+        svg = _svg(
+            '<path id="orphan" d="M 0 0 L 5 0 L 5 5 Z"/>'
+            '<g id="l1"><rect x="10" y="0" width="5" height="5"/></g>'
+        )
+
+        assert _rects(filter_svg_by_layer(svg, ["l1"])) == [
+            (10.0, 0.0, 15.0, 5.0)
+        ]
+        assert _rects(filter_svg_by_layer(svg, [""])) == [(0.0, 0.0, 5.0, 5.0)]
+        assert _rects(filter_svg_by_layer(svg, ["l1", ""])) == [
+            (0.0, 0.0, 5.0, 5.0),
+            (10.0, 0.0, 15.0, 5.0),
+        ]
+
+    def test_an_unnamed_group_is_ungrouped_content(self):
+        svg = _svg(
+            '<g><rect x="0" y="0" width="5" height="5"/></g>'
+            '<g id="l1"><rect x="10" y="0" width="5" height="5"/></g>'
+        )
+
+        assert _rects(filter_svg_by_layer(svg, ["l1"])) == [
+            (10.0, 0.0, 15.0, 5.0)
+        ]
+        assert _rects(filter_svg_by_layer(svg, [""])) == [(0.0, 0.0, 5.0, 5.0)]
+
+    def test_defs_and_clips_stay(self):
+        svg = _svg(
+            "<defs>"
+            '<path id="d" d="M 0 0 L 1 1"/>'
+            "</defs>"
+            '<clipPath id="clip"><rect x="0" y="0" width="5" height="5"/>'
+            "</clipPath>"
+            '<g id="l1"><rect x="10" y="0" width="5" height="5"/></g>'
+        )
+
+        out = filter_svg_by_layer(svg, ["l1"])
+
+        assert 'id="d"' in out
+        assert 'id="clip"' in out
+
+    def test_a_removed_layer_stays_referable(self):
+        svg = _svg(
+            '<g id="l2"><path id="shape" d="M 0 0 L 5 0 L 5 5 Z"/></g>'
+            '<g id="l1"><use xlink:href="#shape" x="20"/></g>'
+        )
+
+        out = filter_svg_by_layer(svg, ["l1"])
+
+        assert _rects(out) == [(20.0, 0.0, 25.0, 5.0)]
+        assert out.index('id="shape"') > out.index("<defs>")
+
+    def test_invalid_xml_raises(self):
+        with pytest.raises(ValueError, match="failed to parse SVG"):
+            filter_svg_by_layer("not xml", ["l1"])
+
+
+@pytest.mark.parametrize("tag", ["clipPath", "mask", "marker", "pattern"])
+def test_children_of_a_referenced_container_are_not_parts(tag):
+    """Only a reference draws these containers' content."""
+    svg = _svg(
+        f'<{tag} id="container">'
+        '<rect x="0" y="0" width="5" height="5"/>'
+        f"</{tag}>"
+        '<path d="M 0 0 L 1 1"/>'
+    )
+
+    assert len(svg_string_to_geometries(svg)) == 1
+    standalone, groups = svg_string_to_group_tree(svg)
+    assert groups == []
+    assert [len(shapes) for _, shapes in standalone] == [1]
+
+
+def test_clip_path_content_is_not_imported_by_color():
+    svg = _svg(
+        '<clipPath id="clip">'
+        '<rect x="0" y="0" width="5" height="5"/>'
+        "</clipPath>"
+        '<path d="M 0 0 L 1 1"/>'
+    )
+
+    buckets = svg_string_to_geometries_by_color(svg)
+
+    assert sum(len(geoms) for _, geoms in buckets) == 1

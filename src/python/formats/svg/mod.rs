@@ -6,11 +6,12 @@ use pyo3_stub_gen::derive::{
 use crate::formats::svg::color::ColorAttr;
 use crate::formats::svg::transform::parse_svg_transform;
 use crate::formats::svg::{
-    filter_svg_by_color, geometry_to_svg_path, parse_svg_path_data,
-    svg_string_to_geometries, svg_string_to_geometries_by_color,
-    svg_string_to_geometries_by_layer, svg_string_to_geometry,
-    svg_string_to_geometry_by_color, svg_string_to_geometry_by_layer,
-    svg_string_to_group_tree, GroupKey, SvgGroup, SvgShape,
+    filter_svg_by_color, filter_svg_by_layer, filter_svg_by_shape,
+    geometry_to_svg_path, parse_svg_path_data, svg_string_to_geometries,
+    svg_string_to_geometries_by_color, svg_string_to_geometries_by_layer,
+    svg_string_to_geometry, svg_string_to_geometry_by_color,
+    svg_string_to_geometry_by_layer, svg_string_to_group_tree, GroupKey,
+    SvgGroup, SvgShape,
 };
 use crate::geo::matrix::Matrix;
 use crate::python::formats::svg::color::PyColorAttr;
@@ -29,7 +30,8 @@ SVG parsing and geometry extraction.
 Extracts Geometry objects from SVG documents — as a flat list, grouped
 by layer or by color, or as a tree of the document's groups — and
 provides parsers for path data and transforms, length handling, metadata
-extraction and path export.
+extraction, path export, and filters that keep one shape or one layer of
+a document.
 ";
 
 #[gen_stub_pyfunction(
@@ -414,6 +416,73 @@ fn py_filter_svg_by_color(
     )?)
 }
 
+#[gen_stub_pyfunction(
+    python = r#"
+    def filter_svg_by_shape(
+        svg_str: str,
+        key: str,
+    ) -> str:
+        """Return a copy of the SVG containing only one drawn shape.
+
+        Every other vector shape moves into a ``<defs>`` element at the
+        end of the root, so a clip path or text path that references one
+        still finds it. ``<use>`` elements are resolved, including
+        targets inside ``<defs>`` and groups. Text and images stay,
+        because they never become shapes of their own.
+
+        The key is a ``SvgShape.key`` from
+        :func:`svg_string_to_group_tree`: the first drawing of an
+        element keeps its id (``svg-shape-<id>``), a ``<use>`` clone
+        adds ``#<n>``, and a shape without an id is named by the order
+        it is drawn in. A key that no drawn shape has leaves the
+        document unchanged.
+
+        :param svg_str: SVG document as a string.
+        :param key: Key of the shape to keep.
+        :returns: The filtered SVG document as a string.
+        :complexity: O(n) where n = size of SVG document
+        """
+"#,
+    module = "raygeo.formats.svg"
+)]
+#[pyfunction(name = "filter_svg_by_shape")]
+fn py_filter_svg_by_shape(svg_str: &str, key: &str) -> PyResult<String> {
+    Ok(filter_svg_by_shape(svg_str, key)?)
+}
+
+#[gen_stub_pyfunction(
+    python = r#"
+    def filter_svg_by_layer(
+        svg_str: str,
+        layer_ids: list[str],
+    ) -> str:
+        """Return a copy of the SVG containing only the given layers.
+
+        A top-level ``<g>`` with an ``id`` is a layer. A layer that is
+        not in ``layer_ids`` moves into a ``<defs>`` element at the end
+        of the root, so a clip path or text path that references its
+        content still finds it. Root-level content outside every named
+        group belongs to the ungrouped content, which the empty string
+        in ``layer_ids`` selects. Every other root-level element, such
+        as ``<defs>``, ``<style>`` or ``<clipPath>``, is kept.
+
+        :param svg_str: SVG document as a string.
+        :param layer_ids: Ids of the layers to keep, and ``""`` for the
+            content outside every named group.
+        :returns: The filtered SVG document as a string.
+        :complexity: O(n) where n = size of SVG document
+        """
+"#,
+    module = "raygeo.formats.svg"
+)]
+#[pyfunction(name = "filter_svg_by_layer")]
+fn py_filter_svg_by_layer(
+    svg_str: &str,
+    layer_ids: Vec<String>,
+) -> PyResult<String> {
+    Ok(filter_svg_by_layer(svg_str, &layer_ids)?)
+}
+
 /// How the layer key of a shape is chosen in a group tree.
 ///
 /// The key is the bucket a shape's geometry is collected under, so that a
@@ -459,6 +528,15 @@ impl PyGroupKey {
 )]
 #[derive(Clone)]
 pub struct PySvgShape {
+    /// A key that names this drawing of the shape and no other.
+    ///
+    /// The first drawing of an element carries its id
+    /// (``svg-shape-<id>``); a later drawing of the same element, which
+    /// is a ``<use>`` clone, adds ``#<n>``; a shape without an id is
+    /// named by the order it is drawn in (``svg-shape-#<n>``). This is
+    /// the key :func:`filter_svg_by_shape` keeps.
+    #[pyo3(get)]
+    pub key: String,
     /// The ``id`` attribute, or an empty string when there is none.
     #[pyo3(get)]
     pub id: String,
@@ -485,6 +563,7 @@ pub struct PySvgShape {
 impl PySvgShape {
     fn from_core(shape: SvgShape) -> Self {
         PySvgShape {
+            key: shape.key,
             id: shape.id,
             label: shape.label,
             geometry: Geometry {
@@ -559,7 +638,10 @@ type PyGroupTree = (Vec<(String, Vec<PySvgShape>)>, Vec<PySvgGroup>);
         scale_y: float = 1.0,
         key: raygeo.formats.svg.GroupKey = raygeo.formats.svg.GroupKey.TOP_LEVEL_GROUP,
         color_attr: raygeo.formats.svg.color.ColorAttr = raygeo.formats.svg.color.ColorAttr.FILL,
-    ) -> tuple[list[tuple[str, raygeo.geo.Geometry]], list[raygeo.formats.svg.SvgGroup]]:
+    ) -> tuple[
+        list[tuple[str, list[raygeo.formats.svg.SvgShape]]],
+        list[raygeo.formats.svg.SvgGroup],
+    ]:
         """Parse an SVG string, keeping the group structure of the document.
 
         Every ``<g>`` becomes one SvgGroup holding the shapes that sit
@@ -657,6 +739,10 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     )?)?;
     svg_mod
         .add_function(wrap_pyfunction!(py_filter_svg_by_color, &svg_mod)?)?;
+    svg_mod
+        .add_function(wrap_pyfunction!(py_filter_svg_by_shape, &svg_mod)?)?;
+    svg_mod
+        .add_function(wrap_pyfunction!(py_filter_svg_by_layer, &svg_mod)?)?;
     svg_mod.add_function(wrap_pyfunction!(
         py_svg_string_to_group_tree,
         &svg_mod
