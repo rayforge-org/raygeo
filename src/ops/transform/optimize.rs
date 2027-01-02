@@ -581,7 +581,7 @@ fn find_best_ready_segment(
     best.map(|(u, pi, _)| (u, pi))
 }
 
-fn kdtree_order_segments(
+pub(crate) fn kdtree_order_segments(
     segments: &mut [Ops],
     allow_flip: bool,
     best_start_point: bool,
@@ -680,7 +680,7 @@ fn kdtree_order_segments(
     (ordered, ordered_idx)
 }
 
-fn two_opt(
+pub(crate) fn two_opt(
     ordered: &mut [Ops],
     ordered_idx: &mut [usize],
     allow_flip: bool,
@@ -1424,7 +1424,7 @@ fn rect_encloses(outer: &Rect, inner: &Rect) -> bool {
 /// when the inner appears first in the input, and vice-versa, so the
 /// optimizer never inverts the assembler's cut order (inside-outside
 /// vs. outside-inside) while reordering by travel distance.
-fn segment_predecessors(segments: &[Ops]) -> Vec<Vec<usize>> {
+pub(crate) fn segment_predecessors(segments: &[Ops]) -> Vec<Vec<usize>> {
     let rects: Vec<Option<Rect>> =
         segments.iter().map(|s| s.rect(false)).collect();
     let n = segments.len();

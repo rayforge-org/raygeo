@@ -2,10 +2,14 @@
 # ruff: noqa: E501, F401, F403, F405
 
 import builtins
+from raygeo import ops
 from raygeo.ops.transform import merge_scanlines
 import typing
 __all__ = [
     "OptimizeSpec",
+    "kdtree_order_segments",
+    "segment_predecessors",
+    "two_opt",
 ]
 
 @typing.final
@@ -58,4 +62,61 @@ class OptimizeSpec:
         """
     def __eq__(self, other: builtins.object, /) -> builtins.bool: ...
     def __new__(cls, allow_flip: builtins.bool, preserve_first: builtins.bool, preserve_order: typing.Sequence[builtins.str], merge_scanlines: typing.Optional[merge_scanlines.MergeScanlinesSpec] = None, best_start_point: builtins.bool = False, prefer_corners: builtins.bool = False, reorder_scanlines: builtins.bool = False) -> OptimizeSpec: ...
+
+def kdtree_order_segments(segments: typing.Sequence[ops.Ops], allow_flip: bool = True, best_start_point: bool = False, prefer_corners: bool = False) -> tuple[list[ops.Ops], list[int]]:
+    r"""
+    Reorder path segments by nearest-neighbor travel.
+    
+    Walks from the first ready segment, repeatedly choosing the
+    closest entry point among segments whose nested-contour
+    predecessors have already been placed.
+    
+    :param segments: Path segments (contours) to reorder.
+    :param allow_flip: Whether open/closed segments may be reversed.
+    :param best_start_point: Enter closed paths at their nearest
+        vertex instead of their drawn start.
+    :param prefer_corners: With *best_start_point*, restrict entry
+        vertices of closed paths to corners.
+    :returns: ``(ordered_segments, original_indices)`` where
+        ``original_indices[i]`` is the input index of
+        ``ordered_segments[i]``.
+    :complexity: O(n² · v)
+    """
+
+def segment_predecessors(segments: typing.Sequence[ops.Ops]) -> list[list[int]]:
+    r"""
+    Compute nested-contour ordering constraints for subpaths.
+    
+    Compares the bounding boxes of the segments. For every nested
+    pair, the segment that must be cut later waits for the one that
+    appears earlier in *segments*, preserving the assembler's cut
+    order (inside-outside or outside-inside) during travel
+    optimization.
+    
+    :param segments: Path segments (contours) to analyze.
+    :returns: For each segment, the indices of segments that must be
+        emitted before it.
+    :complexity: O(n²) where n = number of segments
+    """
+
+def two_opt(ordered: typing.Sequence[ops.Ops], ordered_idx: typing.Sequence[int], allow_flip: bool = True, predecessors: typing.Optional[typing.Sequence[typing.Sequence[int]]] = None) -> tuple[list[ops.Ops], list[int]]:
+    r"""
+    Refine a segment order with 2-opt local search.
+    
+    Reverses stretches of the route while that shortens travel, but
+    never reverses a stretch that would invert a nested-contour
+    precedence relation.
+    
+    :param ordered: Segments in their current order.
+    :param ordered_idx: Original input index for each segment in
+        *ordered*.
+    :param allow_flip: Whether segments may be flipped when a
+        stretch is reversed.
+    :param predecessors: Precedence lists from
+        :func:`segment_predecessors`; computed from *ordered* when
+        omitted.
+    :returns: ``(ordered_segments, original_indices)`` after local
+        refinement.
+    :complexity: O(n² · i)
+    """
 
