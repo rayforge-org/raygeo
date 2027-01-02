@@ -1539,6 +1539,36 @@ class TestOptimizeSectionOrder:
 
         assert [x for x, _ in _section_starts(ops)] == [0.0, 100.0, 10.0]
 
+    def test_travel_optimization_respects_nesting_order(self):
+        # A large square with three holes. In the input (Inside-Outside),
+        # the holes come first.
+        ops = Ops()
+        # Hole 1 (Left)
+        _square_section(ops, 5.0, 5.0, size=10.0)
+        # Hole 2 (Right)
+        _square_section(ops, 90.0, 5.0, size=10.0)
+        # Hole 3 (Middle)
+        _square_section(ops, 45.0, 5.0, size=10.0)
+        # Outer
+        _square_section(ops, 0.0, 0.0, size=100.0)
+
+        # Optimization should reorder the holes for better travel
+        # but MUST keep all holes before the outer.
+        ops.optimize_travel()
+
+        starts = _section_starts(ops)
+        outer_idx = starts.index((0.0, 0.0))
+        h1_idx = starts.index((5.0, 5.0))
+        h2_idx = starts.index((90.0, 5.0))
+        h3_idx = starts.index((45.0, 5.0))
+
+        # All holes must be before outer
+        assert h1_idx < outer_idx
+        assert h2_idx < outer_idx
+        assert h3_idx < outer_idx
+        # Holes themselves should be optimized for travel (5 -> 45 -> 90)
+        assert h1_idx < h3_idx < h2_idx
+
 
 class TestCutPlanner:
     def test_default_keeps_drawn_start(self):
@@ -1623,3 +1653,51 @@ class TestCutPlanner:
         assert math.isclose(math.hypot(x - cx, y - cy), r, abs_tol=1e-9)
         assert x < cx - 2.0
         assert (x, y) != (cx + r, cy)
+
+
+class TestOptimizeNestedContours:
+    def _section(self, ops, contours):
+        ops.ops_section_start(SectionType.VECTOR_OUTLINE, "wp")
+        for contour in contours:
+            ops.move_to(*contour[0])
+            for pt in contour[1:]:
+                ops.line_to(*pt)
+            ops.line_to(*contour[0])
+        ops.ops_section_end(SectionType.VECTOR_OUTLINE)
+
+    def test_holes_stay_before_outer_under_optimization(self):
+        outer = [(0.0, 0.0), (100.0, 0.0), (100.0, 50.0), (0.0, 50.0)]
+        h1 = [(5.0, 5.0), (10.0, 5.0), (10.0, 15.0), (5.0, 15.0)]
+        h2 = [(90.0, 5.0), (95.0, 5.0), (95.0, 15.0), (90.0, 15.0)]
+        h3 = [(45.0, 5.0), (50.0, 5.0), (50.0, 15.0), (45.0, 15.0)]
+
+        ops = Ops()
+        self._section(ops, [h1, h2, h3, outer])
+
+        before_starts = _section_starts(ops)
+        # holes first in input
+        hole_idx = before_starts.index((5.0, 5.0))
+        outer_idx = before_starts.index((0.0, 0.0))
+        assert hole_idx < outer_idx
+
+        ops.optimize_travel()
+
+        starts = _section_starts(ops)
+        outer_idx = starts.index((0.0, 0.0))
+        for hole_start in ((5.0, 5.0), (90.0, 5.0), (45.0, 5.0)):
+            assert starts.index(hole_start) < outer_idx
+
+    def test_outer_stays_before_holes_when_input_is_outside_inside(self):
+        outer = [(0.0, 0.0), (100.0, 0.0), (100.0, 50.0), (0.0, 50.0)]
+        h1 = [(5.0, 5.0), (10.0, 5.0), (10.0, 15.0), (5.0, 15.0)]
+        h2 = [(90.0, 5.0), (95.0, 5.0), (95.0, 15.0), (90.0, 15.0)]
+
+        ops = Ops()
+        self._section(ops, [outer, h1, h2])
+
+        ops.optimize_travel()
+
+        starts = _section_starts(ops)
+        outer_idx = starts.index((0.0, 0.0))
+        for hole_start in ((5.0, 5.0), (90.0, 5.0)):
+            assert outer_idx < starts.index(hole_start)

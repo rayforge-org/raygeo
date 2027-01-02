@@ -552,19 +552,47 @@ fn rotate_closed_segment(seg: &Ops, vertex_cmd: usize) -> Ops {
     out
 }
 
-fn kdtree_order_segments(
+/// Find the unplaced, ready segment whose best entry point is closest
+/// to *current_pos*. Returns `(segment_index, point_index)` or `None`
+/// when no ready segment remains.
+fn find_best_ready_segment(
+    points_by_segment: &[Vec<SegmentPoint>],
+    placed: &[bool],
+    predecessors: &[Vec<usize>],
+    current_pos: Point2D,
+) -> Option<(usize, usize)> {
+    let mut best: Option<(usize, usize, f64)> = None;
+    for u in 0..points_by_segment.len() {
+        if placed[u] {
+            continue;
+        }
+        if !predecessors[u].iter().all(|&p| placed[p]) {
+            continue;
+        }
+        for (pi, sp) in points_by_segment[u].iter().enumerate() {
+            let dx = sp.point.0[0] - current_pos.0[0];
+            let dy = sp.point.0[1] - current_pos.0[1];
+            let d = dx * dx + dy * dy;
+            if best.is_none_or(|(_, _, bd)| d < bd) {
+                best = Some((u, pi, d));
+            }
+        }
+    }
+    best.map(|(u, pi, _)| (u, pi))
+}
+
+pub(crate) fn kdtree_order_segments(
     segments: &mut [Ops],
     allow_flip: bool,
     best_start_point: bool,
     prefer_corners: bool,
-) -> Vec<Ops> {
+) -> (Vec<Ops>, Vec<usize>) {
     let n = segments.len();
     if n < 2 {
-        return segments.to_vec();
+        return (segments.to_vec(), (0..n).collect());
     }
 
     let mut points_by_segment: Vec<Vec<SegmentPoint>> = Vec::with_capacity(n);
-    let mut points: Vec<SegmentPoint> = Vec::with_capacity(n * 2);
     for (i, seg) in segments.iter().enumerate() {
         let start = seg.endpoint(0);
         let end = seg.endpoint(seg.len() - 1);
@@ -604,27 +632,38 @@ fn kdtree_order_segments(
                 },
             ]
         };
-        points_by_segment.push(seg_points.clone());
-        points.extend(seg_points);
+        points_by_segment.push(seg_points);
     }
 
-    let mut tree = RTree::bulk_load(points);
-    let mut ordered: Vec<Ops> = Vec::with_capacity(n);
+    let predecessors = segment_predecessors(segments);
 
-    let first_seg = &segments[0];
-    ordered.push(first_seg.clone());
-    let last = first_seg.endpoint(first_seg.len() - 1);
+    let mut placed = vec![false; n];
+    let mut ordered: Vec<Ops> = Vec::with_capacity(n);
+    let mut ordered_idx: Vec<usize> = Vec::with_capacity(n);
+
+    let first_idx = (0..n)
+        .filter(|&u| predecessors[u].iter().all(|&p| placed[p]))
+        .min()
+        .unwrap_or(0);
+    {
+        let first_seg = &segments[first_idx];
+        ordered.push(first_seg.clone());
+        ordered_idx.push(first_idx);
+        placed[first_idx] = true;
+    }
+    let last = ordered[0].endpoint(ordered[0].len() - 1);
     let mut current_pos = Point2D([last.x, last.y]);
 
-    remove_segment_points(&mut tree, &points_by_segment[0]);
-
     while ordered.len() < n {
-        let sp = match tree.nearest_neighbor(current_pos) {
-            Some(sp) => sp,
-            None => break,
+        let Some((seg_idx, pi)) = find_best_ready_segment(
+            &points_by_segment,
+            &placed,
+            &predecessors,
+            current_pos,
+        ) else {
+            break;
         };
-
-        let seg_idx = sp.segment_idx;
+        let sp = &points_by_segment[seg_idx][pi];
         let next_seg = match sp.vertex {
             Some(cmd) => rotate_closed_segment(&segments[seg_idx], cmd),
             None if sp.is_exit && allow_flip => segments[seg_idx].flip_ops(),
@@ -634,23 +673,20 @@ fn kdtree_order_segments(
         let last = next_seg.endpoint(next_seg.len() - 1);
         current_pos = Point2D([last.x, last.y]);
         ordered.push(next_seg);
-
-        remove_segment_points(&mut tree, &points_by_segment[seg_idx]);
+        ordered_idx.push(seg_idx);
+        placed[seg_idx] = true;
     }
 
-    ordered
+    (ordered, ordered_idx)
 }
 
-fn remove_segment_points(
-    tree: &mut RTree<SegmentPoint>,
-    points: &[SegmentPoint],
+pub(crate) fn two_opt(
+    ordered: &mut [Ops],
+    ordered_idx: &mut [usize],
+    allow_flip: bool,
+    predecessors: &[Vec<usize>],
+    callbacks: &dyn Callbacks,
 ) {
-    for p in points {
-        tree.remove(p);
-    }
-}
-
-fn two_opt(ordered: &mut [Ops], allow_flip: bool, callbacks: &dyn Callbacks) {
     let n = ordered.len();
     if n < 3 {
         return;
@@ -682,15 +718,29 @@ fn two_opt(ordered: &mut [Ops], allow_flip: bool, callbacks: &dyn Callbacks) {
                 };
 
                 if new_cost < curr_cost {
+                    let stretch_originals: Vec<usize> =
+                        ordered_idx[i + 1..=j].to_vec();
+                    let stretch_set: std::collections::HashSet<usize> =
+                        stretch_originals.iter().copied().collect();
+                    let can_reverse = stretch_originals.iter().all(|&u| {
+                        !predecessors[u].iter().any(|p| stretch_set.contains(p))
+                    });
+                    if !can_reverse {
+                        continue;
+                    }
+
                     let mut sub = ordered[i + 1..=j].to_vec();
+                    let mut sub_idx = ordered_idx[i + 1..=j].to_vec();
                     if allow_flip {
                         for seg in &mut sub {
                             *seg = seg.flip_ops();
                         }
                     }
                     sub.reverse();
+                    sub_idx.reverse();
                     for k in (i + 1)..=j {
                         ordered[k] = sub[k - (i + 1)].clone();
+                        ordered_idx[k] = sub_idx[k - (i + 1)];
                     }
                     improved = true;
                 }
@@ -1369,6 +1419,36 @@ fn rect_encloses(outer: &Rect, inner: &Rect) -> bool {
         && area(inner) < area(outer)
 }
 
+/// Predecessor lists for subpaths of a single optimized segment. A
+/// containing (outer) contour must wait for the contained (inner) one
+/// when the inner appears first in the input, and vice-versa, so the
+/// optimizer never inverts the assembler's cut order (inside-outside
+/// vs. outside-inside) while reordering by travel distance.
+pub(crate) fn segment_predecessors(segments: &[Ops]) -> Vec<Vec<usize>> {
+    let rects: Vec<Option<Rect>> =
+        segments.iter().map(|s| s.rect(false)).collect();
+    let n = segments.len();
+    let mut preds = vec![Vec::new(); n];
+    for i in 0..n {
+        let Some(ri) = &rects[i] else { continue };
+        for j in 0..n {
+            if i == j {
+                continue;
+            }
+            let Some(rj) = &rects[j] else { continue };
+            if !rect_encloses(ri, rj) {
+                continue;
+            }
+            if j < i {
+                preds[i].push(j);
+            } else {
+                preds[j].push(i);
+            }
+        }
+    }
+    preds
+}
+
 fn section_predecessors(units: &[SectionUnit]) -> Vec<Vec<usize>> {
     units
         .iter()
@@ -1630,7 +1710,8 @@ fn optimize_segments(
                 );
 
                 let mut sub_segments = sub_segments.clone();
-                let ordered = kdtree_order_segments(
+                let preds = segment_predecessors(&sub_segments);
+                let (ordered, ordered_idx) = kdtree_order_segments(
                     &mut sub_segments,
                     allow_flip,
                     best_start_point,
@@ -1639,7 +1720,10 @@ fn optimize_segments(
 
                 let final_segments = if matches!(job, OptJob::TwoOpt { .. }) {
                     let mut segs = ordered;
-                    two_opt(&mut segs, allow_flip, callbacks);
+                    let mut idxs = ordered_idx;
+                    two_opt(
+                        &mut segs, &mut idxs, allow_flip, &preds, callbacks,
+                    );
                     segs
                 } else {
                     ordered
