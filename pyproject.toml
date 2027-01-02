@@ -35,7 +35,7 @@ test = [
 ]
 visual = [
     "streamlit",
-    "matplotlib",
+    "matplotlib==3.11.2",
 ]
 docs = [
     # Pinned exactly: even patch releases shift mplot3d's projection
@@ -49,7 +49,7 @@ docs = [
     "Pillow",
 ]
 cli = [
-    "matplotlib",
+    "matplotlib==3.11.2",
 ]
 
 [project.scripts]
