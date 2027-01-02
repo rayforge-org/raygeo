@@ -30,9 +30,9 @@ use crate::geo::algo::offset::{grow_geometry, grow_geometry_xy};
 use crate::geo::algo::simplify::simplify_data;
 use crate::geo::algo::topology::{
     close_all_contours, filter_to_external_contours, get_valid_contours_data,
-    normalize_winding_orders, remove_inner_edges, reverse_contour,
-    split_inner_and_outer_contours, split_into_components, split_into_contours,
-    partition_open_contours,
+    normalize_winding_orders, partition_open_contours, remove_inner_edges,
+    reverse_contour, split_inner_and_outer_contours, split_into_components,
+    split_into_contours,
 };
 use crate::geo::geometry::Geometry as CoreGeometry;
 use crate::geo::math::map_geometry_to_frame;
@@ -1852,7 +1852,9 @@ impl Geometry {
     ///
     /// :returns: Tuple ``(inner_open, tail_open)`` of lists of Geometry.
     /// :complexity: O(n^2) time, O(n) space
-    fn partition_open_contours(&self) -> PyResult<(Vec<Geometry>, Vec<Geometry>)> {
+    fn partition_open_contours(
+        &self,
+    ) -> PyResult<(Vec<Geometry>, Vec<Geometry>)> {
         let contours = split_into_contours(&self.inner);
         let closed: Vec<&CoreGeometry> =
             contours.iter().filter(|c| c.is_closed(1e-6)).collect();

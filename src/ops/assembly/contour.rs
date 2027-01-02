@@ -284,7 +284,10 @@ pub fn assemble_contour(
     // ordered together with the inner (nested) closed contours. All other
     // open contours stay at the very end.
     let (inner_open, tail_open) =
-        crate::geo::algo::topology::partition_open_contours(&open_after, &closed_after);
+        crate::geo::algo::topology::partition_open_contours(
+            &open_after,
+            &closed_after,
+        );
 
     let mut ordered = Geometry::new();
     if !closed_after.is_empty() {

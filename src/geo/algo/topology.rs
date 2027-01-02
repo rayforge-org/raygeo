@@ -10,10 +10,10 @@ use rstar::{RTree, RTreeObject, AABB};
 
 use crate::geo::algo::analysis::{get_subpath_area_from_array, is_closed};
 use crate::geo::geometry::Geometry;
-use crate::geo::shape::rect::does_rect_contain_rect;
 use crate::geo::shape::polygon::{
     get_polygon_signed_area, get_polygons_intersection, is_point_inside_polygon,
 };
+use crate::geo::shape::rect::does_rect_contain_rect;
 use crate::geo::types::{Command, Point, Point3D, Polygon, Rect};
 
 /// Fraction of a candidate child's area that must be covered by the
@@ -699,7 +699,6 @@ pub fn remove_inner_edges(geometry: &Geometry) -> Geometry {
     final_geo.last_move_to = geometry.last_move_to;
     final_geo
 }
-
 
 /// Partition open contours into those whose bounding box is contained in the
 /// bounding box of at least one closed contour, and the rest.
