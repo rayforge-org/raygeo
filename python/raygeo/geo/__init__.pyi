@@ -740,6 +740,14 @@ class Geometry:
         :returns: The geometry (for method chaining).
         :complexity: O(n) time, O(n) space
         """
+    def partition_open_contours(self) -> tuple[builtins.list[Geometry], builtins.list[Geometry]]:
+        r"""
+        Partition open contours into those inside a closed contour's
+        bounding box and the rest.
+        
+        :returns: Tuple ``(inner_open, tail_open)`` of lists of Geometry.
+        :complexity: O(n^2) time, O(n) space
+        """
     def split_into_contours(self) -> builtins.list[Geometry]:
         r"""
         Split the geometry into individual contours.

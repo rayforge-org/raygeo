@@ -32,6 +32,7 @@ use crate::geo::algo::topology::{
     close_all_contours, filter_to_external_contours, get_valid_contours_data,
     normalize_winding_orders, remove_inner_edges, reverse_contour,
     split_inner_and_outer_contours, split_into_components, split_into_contours,
+    partition_open_contours,
 };
 use crate::geo::geometry::Geometry as CoreGeometry;
 use crate::geo::math::map_geometry_to_frame;
@@ -1844,6 +1845,29 @@ impl Geometry {
         };
         slf.borrow_mut().inner = result;
         slf
+    }
+
+    /// Partition open contours into those inside a closed contour's
+    /// bounding box and the rest.
+    ///
+    /// :returns: Tuple ``(inner_open, tail_open)`` of lists of Geometry.
+    /// :complexity: O(n^2) time, O(n) space
+    fn partition_open_contours(&self) -> PyResult<(Vec<Geometry>, Vec<Geometry>)> {
+        let contours = split_into_contours(&self.inner);
+        let closed: Vec<&CoreGeometry> =
+            contours.iter().filter(|c| c.is_closed(1e-6)).collect();
+        let open: Vec<&CoreGeometry> =
+            contours.iter().filter(|c| !c.is_closed(1e-6)).collect();
+        let (inner, tail) = partition_open_contours(&open, &closed);
+        let inner: Vec<Geometry> = inner
+            .into_iter()
+            .map(|g| Geometry { inner: g.copy() })
+            .collect();
+        let tail: Vec<Geometry> = tail
+            .into_iter()
+            .map(|g| Geometry { inner: g.copy() })
+            .collect();
+        Ok((inner, tail))
     }
 
     /// Split the geometry into individual contours.

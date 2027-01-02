@@ -10,6 +10,7 @@ use rstar::{RTree, RTreeObject, AABB};
 
 use crate::geo::algo::analysis::{get_subpath_area_from_array, is_closed};
 use crate::geo::geometry::Geometry;
+use crate::geo::shape::rect::does_rect_contain_rect;
 use crate::geo::shape::polygon::{
     get_polygon_signed_area, get_polygons_intersection, is_point_inside_polygon,
 };
@@ -697,4 +698,40 @@ pub fn remove_inner_edges(geometry: &Geometry) -> Geometry {
 
     final_geo.last_move_to = geometry.last_move_to;
     final_geo
+}
+
+
+/// Partition open contours into those whose bounding box is contained in the
+/// bounding box of at least one closed contour, and the rest.
+///
+/// Returns `(inner_open, tail_open)`.
+pub fn partition_open_contours<'a>(
+    open: &[&'a Geometry],
+    closed: &[&Geometry],
+) -> (Vec<&'a Geometry>, Vec<&'a Geometry>) {
+    let mut inner: Vec<&'a Geometry> = Vec::new();
+    let mut tail: Vec<&'a Geometry> = Vec::new();
+    for c in open {
+        let r = c.rect();
+        let mut inside = false;
+        for cc in closed {
+            let cr = cc.rect();
+            let outer = Rect::new(
+                cr.min.x - 1e-6,
+                cr.min.y - 1e-6,
+                cr.max.x + 1e-6,
+                cr.max.y + 1e-6,
+            );
+            if does_rect_contain_rect(outer, r) {
+                inside = true;
+                break;
+            }
+        }
+        if inside {
+            inner.push(c);
+        } else {
+            tail.push(c);
+        }
+    }
+    (inner, tail)
 }

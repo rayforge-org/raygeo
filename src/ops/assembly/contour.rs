@@ -20,8 +20,7 @@ use crate::geo::algo::topology::{
     split_inner_and_outer_contours, split_into_contours,
 };
 use crate::geo::geometry::Geometry;
-use crate::geo::shape::rect::does_rect_contain_rect;
-use crate::geo::types::{Point3D, Polygon, Rect};
+use crate::geo::types::{Point3D, Polygon};
 use crate::ops::assembly::result::AssemblyMeta;
 use crate::ops::assembly::{wrap_vector_outline, AssembleCtx, Assembler};
 use crate::ops::container::Ops;
@@ -285,7 +284,7 @@ pub fn assemble_contour(
     // ordered together with the inner (nested) closed contours. All other
     // open contours stay at the very end.
     let (inner_open, tail_open) =
-        partition_open_contours(&open_after, &closed_after);
+        crate::geo::algo::topology::partition_open_contours(&open_after, &closed_after);
 
     let mut ordered = Geometry::new();
     if !closed_after.is_empty() {
@@ -332,44 +331,6 @@ pub fn assemble_contour(
         "contour",
     );
     Ok((ops, zero_meta(), cut_polygons))
-}
-
-/// Partition open contours into those whose bounding box is contained in
-/// the bounding box of at least one closed contour, and the rest.
-///
-/// The first returned vector holds the "inner" open contours (to be ordered
-/// together with the inner closed contours); the second holds the remaining
-/// open contours, which stay at the very end of the output.
-fn partition_open_contours<'a>(
-    open: &[&'a Geometry],
-    closed: &[&Geometry],
-) -> (Vec<&'a Geometry>, Vec<&'a Geometry>) {
-    let mut inner: Vec<&'a Geometry> = Vec::new();
-    let mut tail: Vec<&'a Geometry> = Vec::new();
-    for c in open {
-        let r = c.rect();
-        let mut inside = false;
-        for cc in closed {
-            let cr = cc.rect();
-            // Allow a tiny tolerance for floating-point drift.
-            let outer = Rect::new(
-                cr.min.x - 1e-6,
-                cr.min.y - 1e-6,
-                cr.max.x + 1e-6,
-                cr.max.y + 1e-6,
-            );
-            if does_rect_contain_rect(outer, r) {
-                inside = true;
-                break;
-            }
-        }
-        if inside {
-            inner.push(c);
-        } else {
-            tail.push(c);
-        }
-    }
-    (inner, tail)
 }
 
 /// Keep only the contour classes selected by `operates_on`.
