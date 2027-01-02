@@ -938,6 +938,19 @@ Normalize winding orders (outer CCW, inner CW) of all contours.
 | _Returns_    | `Geometry` | The geometry (for method chaining). |
 | _Complexity_ |            | O(n log n) average time, O(n) space |
 
+### `partition_open_contours()`
+
+```python
+partition_open_contours() -> tuple[list[Geometry], list[Geometry]]
+```
+
+Partition open contours into those inside a closed contour's bounding box and the rest.
+
+| Parameter    | Type                                    | Description                                           |
+| ------------ | --------------------------------------- | ----------------------------------------------------- |
+| _Returns_    | `tuple[list[Geometry], list[Geometry]]` | Tuple `(inner_open, tail_open)` of lists of Geometry. |
+| _Complexity_ |                                         | O(n^2) time, O(n) space                               |
+
 ### `rect()`
 
 ```python
