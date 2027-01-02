@@ -279,27 +279,69 @@ pub fn assemble_contour(
         }
     }
 
+    // Partition open contours: those whose bounding box lies within the
+    // bounding box of a closed contour are treated as inner contours and
+    // ordered together with the inner (nested) closed contours. All other
+    // open contours stay at the very end.
+    let mut inner_open: Vec<&Geometry> = Vec::new();
+    let mut tail_open: Vec<&Geometry> = Vec::new();
+    for c in &open_after {
+        let r = c.rect();
+        let mut inside = false;
+        for cc in &closed_after {
+            let cr = cc.rect();
+            if r.min.x >= cr.min.x - 1e-6
+                && r.max.x <= cr.max.x + 1e-6
+                && r.min.y >= cr.min.y - 1e-6
+                && r.max.y <= cr.max.y + 1e-6
+            {
+                inside = true;
+                break;
+            }
+        }
+        if inside {
+            inner_open.push(c);
+        } else {
+            tail_open.push(c);
+        }
+    }
+
     let mut ordered = Geometry::new();
     if !closed_after.is_empty() {
         let (inner, outer) = split_inner_and_outer_contours(&closed_after);
         let inner_first = cut_order.eq_ignore_ascii_case("inside_outside");
-        let groups: &[&[usize]] = if inner_first {
-            &[&inner, &outer]
-        } else {
-            &[&outer, &inner]
+
+        let emit_closed = |ordered: &mut Geometry, idx: usize| {
+            let mut contour = closed_after[idx].copy();
+            if overcut > 0.0 {
+                contour = apply_overcut(&contour, overcut);
+            }
+            ordered.extend(&contour);
         };
 
-        for group in groups {
-            for &idx in *group {
-                let mut contour = closed_after[idx].copy();
-                if overcut > 0.0 {
-                    contour = apply_overcut(&contour, overcut);
-                }
-                ordered.extend(&contour);
+        if inner_first {
+            for &idx in &inner {
+                emit_closed(&mut ordered, idx);
+            }
+            for c in &inner_open {
+                ordered.extend(c);
+            }
+            for &idx in &outer {
+                emit_closed(&mut ordered, idx);
+            }
+        } else {
+            for &idx in &outer {
+                emit_closed(&mut ordered, idx);
+            }
+            for &idx in &inner {
+                emit_closed(&mut ordered, idx);
+            }
+            for c in &inner_open {
+                ordered.extend(c);
             }
         }
     }
-    for c in &open_after {
+    for c in &tail_open {
         ordered.extend(c);
     }
 
